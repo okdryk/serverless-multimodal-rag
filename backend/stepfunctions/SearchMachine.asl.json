@@ -1,0 +1,121 @@
+{
+  "Comment": "A description of my state machine",
+  "StartAt": "StartSearchIndex",
+  "States": {
+    "StartSearchIndex": {
+      "Type": "Task",
+      "Resource": "${SendSearchJobToSQSArn}",
+      "Parameters": {
+        "userId.$": "$$.Execution.Input.userId",
+        "folderId.$": "$$.Execution.Input.folderId",
+        "queryVector.$": "$$.Execution.Input.queryVector"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Next": "Wait X Seconds"
+    },
+    "Wait X Seconds": {
+      "Type": "Wait",
+      "Next": "CheckStatus",
+      "Seconds": 1
+    },
+    "CheckStatus": {
+      "Type": "Task",
+      "Resource": "${CheckSearchIndexTaskGroupStatusArn}",
+      "Parameters": {
+        "groupId.$": "$.groupId",
+        "totalIndexes.$": "$.totalIndexes"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Next": "Job Complete?",
+      "ResultPath": "$.status"
+    },
+    "Job Complete?": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.status",
+          "StringEquals": "SUCCEEDED",
+          "Next": "Reranking"
+        }
+      ],
+      "Default": "Wait X Seconds"
+    },
+    "Reranking": {
+      "Type": "Task",
+      "Resource": "${RerankChunkArn}",
+      "Parameters": {
+        "groupId.$": "$.groupId",
+        "userId.$": "$$.Execution.Input.userId",
+        "folderId.$": "$$.Execution.Input.folderId"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Next": "GenerateResponse"
+    },
+    "GenerateResponse": {
+      "Type": "Task",
+      "Resource": "${GenerateResponseArn}",
+      "Parameters": {
+        "userId.$": "$$.Execution.Input.userId",
+        "folderId.$": "$$.Execution.Input.folderId",
+        "top5Chunks.$": "$.top5Chunks",
+        "requestId.$": "$$.Execution.Input.requestId",
+        "chatId.$": "$$.Execution.Input.chatId",
+        "mode.$": "$$.Execution.Input.mode"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "End": true
+    }
+  }
+}

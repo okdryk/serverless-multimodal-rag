@@ -1,0 +1,168 @@
+{
+  "Comment": "フォルダ内すべてのファイルのFAISSインデックスを作成する",
+  "StartAt": "ParallelCreateIndex",
+  "States": {
+    "ParallelCreateIndex": {
+      "Type": "Map",
+      "ItemReader": {
+        "Resource": "arn:aws:states:::s3:getObject",
+        "Parameters": {
+          "Bucket": "${S3Bucket}",
+          "Key.$": "States.Format('users/{}/{}/allObjects.jsonl',$.userId,$.folderId)"
+        },
+        "ReaderConfig": {
+          "InputType": "JSONL"
+        }
+      },
+      "ItemSelector": {
+        "userId.$": "$$.Execution.Input.userId",
+        "folderId.$": "$$.Execution.Input.folderId",
+        "folderName.$": "$$.Map.Item.Value.folderName",
+        "bucketName": "${S3Bucket}",
+        "s3ObjectKey.$": "$$.Map.Item.Value.s3ObjectKey",
+        "contentType.$": "$$.Map.Item.Value.contentType",
+        "fileExtension.$": "$$.Map.Item.Value.fileExtension",
+        "contentLength.$": "$$.Map.Item.Value.contentLength"
+      },
+      "MaxConcurrency": 10,
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "DISTRIBUTED",
+          "ExecutionType": "STANDARD"
+        },
+        "StartAt": "ChunkingFunction",
+        "States": {
+          "ChunkingFunction": {
+            "Type": "Task",
+            "Resource": "${ChunkingFunctionArn}",
+            "ResultPath": "$.chunkingResult",
+            "Next": "Wait X Seconds",
+            "OutputPath": "$.chunkingResult"
+          },
+          "Wait X Seconds": {
+            "Type": "Wait",
+            "Next": "CheckTextEmbeddingTaskGroup",
+            "Seconds": 1
+          },
+          "CheckTextEmbeddingTaskGroup": {
+            "Type": "Task",
+            "Resource": "${CheckTextEmbeddingTaskGroupStatusArn}",
+            "Parameters": {
+              "groupId.$": "$.groupId",
+              "totalChunks.$": "$.totalChunks"
+            },
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException",
+                  "Lambda.TooManyRequestsException"
+                ],
+                "IntervalSeconds": 1,
+                "MaxAttempts": 3,
+                "BackoffRate": 2,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "Next": "Job Complete?",
+            "ResultPath": "$.status"
+          },
+          "Job Complete?": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.status",
+                "StringEquals": "SUCCEEDED",
+                "Next": "CreateIndex"
+              }
+            ],
+            "Default": "Wait X Seconds"
+          },
+          "CreateIndex": {
+            "Type": "Task",
+            "Resource": "${CreateIndexArn}",
+            "Parameters": {
+              "userId.$": "$$.Execution.Input.userId",
+              "s3ObjectKey.$": "$.s3ObjectKey",
+              "folderId.$": "$$.Execution.Input.folderId",
+              "subfolderPath.$": "$.subfolderPath",
+              "fileName.$": "$.fileName",
+              "groupId.$": "$.groupId",
+              "totalChunks.$": "$.totalChunks"
+            },
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException",
+                  "Lambda.TooManyRequestsException"
+                ],
+                "IntervalSeconds": 1,
+                "MaxAttempts": 3,
+                "BackoffRate": 2,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "End": true
+          }
+        }
+      },
+      "Label": "ParallelCreateIndex",
+      "Next": "UpdateStatusToReady",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "UpadateStatusToFailed",
+          "Comment": "処理が失敗したとき"
+        }
+      ],
+      "ResultPath": null
+    },
+    "UpdateStatusToReady": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "Parameters": {
+        "TableName": "${UserContentTable}",
+        "Key": {
+          "PK": {
+            "S.$": "States.Format('USER#{}',$$.Execution.Input.userId)"
+          },
+          "SK": {
+            "S.$": "States.Format('FOLDER#{}',$$.Execution.Input.folderId)"
+          }
+        },
+        "UpdateExpression": "SET indexStatus = :new_indexStatus",
+        "ExpressionAttributeValues": {
+          ":new_indexStatus": {
+            "S": "READY"
+          }
+        }
+      },
+      "End": true
+    },
+    "UpadateStatusToFailed": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "Parameters": {
+        "TableName": "${UserContentTable}",
+        "Key": {
+          "PK": {
+            "S.$": "States.Format('USER#{}',$$.Execution.Input.userId)"
+          },
+          "SK": {
+            "S.$": "States.Format('FOLDER#{}',$$.Execution.Input.folderId)"
+          }
+        },
+        "UpdateExpression": "SET indexStatus = :new_indexStatus",
+        "ExpressionAttributeValues": {
+          ":new_indexStatus": {
+            "S": "FAILED"
+          }
+        }
+      },
+      "End": true
+    }
+  }
+}
